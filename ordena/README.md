@@ -26,9 +26,11 @@ npm start
 
 ## Integración con Finder
 
-1. Abre Ordena → **Ajustes** → **Instalar en Finder**
+1. Abre Ordena → **Ajustes** → **Instalar en Finder** (hazlo otra vez si actualizaste la app)
 2. En Finder, selecciona archivos o una carpeta
 3. Clic derecho → **Acciones rápidas** → **Ordenar con Ordena**
+
+La acción guarda las rutas en un buzón local y abre Ordena aunque estuviera cerrada.
 
 También puedes usar **Abrir con → Ordena** tras empaquetar la app, o arrastrar archivos al icono.
 
