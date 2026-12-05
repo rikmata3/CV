@@ -15,12 +15,23 @@ function workflowPath() {
   return path.join(servicesDir(), 'Ordenar con Ordena.workflow');
 }
 
+function supportRoot() {
+  return path.join(os.homedir(), 'Library', 'Application Support', 'ordena');
+}
+
+function inboxDir() {
+  return path.join(supportRoot(), 'finder-inbox');
+}
+
+function helperScriptPath() {
+  return path.join(supportRoot(), 'bin', 'ordena-from-finder.sh');
+}
+
 function launcherConfigPath(userData) {
-  return path.join(userData, 'finder-launcher.json');
+  return path.join(userData || supportRoot(), 'finder-launcher.json');
 }
 
 async function resolveAppTarget() {
-  const packaged = process.defaultApp !== true && process.execPath.endsWith('.app/Contents/MacOS/Ordena');
   if (process.platform === 'darwin') {
     const candidates = [
       '/Applications/Ordena.app',
@@ -36,7 +47,6 @@ async function resolveAppTarget() {
     }
   }
 
-  // Dev: Electron binary + project directory
   return {
     type: 'electron-dev',
     electronPath: process.execPath,
@@ -44,26 +54,69 @@ async function resolveAppTarget() {
   };
 }
 
-function shellOpenCommand(target, pathsFile) {
+function buildHelperScript(target) {
+  const inbox = inboxDir();
+  let launchCmd;
   if (target.type === 'app') {
-    return `open -na ${JSON.stringify(target.path)} --args --from-finder ${JSON.stringify(pathsFile)}`;
+    launchCmd = `open -na ${shellQuote(target.path)} --args --from-finder-inbox`;
+  } else {
+    // Dev: launch Electron in background so Automator can exit without killing it
+    launchCmd = `nohup ${shellQuote(target.electronPath)} ${shellQuote(target.appPath)} --from-finder-inbox >/dev/null 2>&1 &`;
   }
-  // Electron in development
-  return `${JSON.stringify(target.electronPath)} ${JSON.stringify(target.appPath)} --from-finder ${JSON.stringify(pathsFile)}`;
+
+  return `#!/bin/bash
+set -euo pipefail
+INBOX=${shellQuote(inbox)}
+mkdir -p "$INBOX"
+DROP="$INBOX/drop-$(date +%s)-$$.txt"
+: > "$DROP"
+
+append_path() {
+  local p="$1"
+  [ -n "$p" ] || return 0
+  printf '%s\\n' "$p" >> "$DROP"
 }
 
-function buildDocumentWflow(shellCommandTemplate) {
-  // Automator workflow: receives Finder files/folders, writes paths, launches Ordena.
-  // shellCommandTemplate should include "$PATHS_FILE" placeholder replaced at runtime by the script.
+# Automator may pass files as args and/or stdin
+for f in "$@"; do
+  append_path "$f"
+done
+
+if [ ! -t 0 ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    append_path "$line"
+  done
+fi
+
+if [ ! -s "$DROP" ]; then
+  echo "Ordena Finder: no se recibieron rutas" >&2
+  exit 1
+fi
+
+# Stable pointer the app always reads
+cp "$DROP" "$INBOX/latest.txt"
+
+# Keep drops around briefly so cold-start can read them
+( sleep 120 && rm -f "$DROP" ) >/dev/null 2>&1 &
+
+${launchCmd}
+exit 0
+`;
+}
+
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\"'\"'`)}'`;
+}
+
+function buildDocumentWflow(helperPath) {
   const script = `#!/bin/bash
 set -euo pipefail
-PATHS_FILE="$(mktemp -t ordena-finder)"
-trap 'rm -f "$PATHS_FILE"' EXIT
-: > "$PATHS_FILE"
-for f in "$@"; do
-  [ -n "$f" ] && printf '%s\\n' "$f" >> "$PATHS_FILE"
-done
-${shellCommandTemplate}
+HELPER=${shellQuote(helperPath)}
+if [ ! -x "$HELPER" ]; then
+  echo "No está el lanzador de Ordena. Abre la app y pulsa Instalar en Finder." >&2
+  exit 1
+fi
+exec "$HELPER" "$@"
 `;
 
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -211,9 +264,9 @@ function buildInfoPlist() {
   <key>CFBundleName</key>
   <string>Ordenar con Ordena</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.0</string>
+  <string>1.1</string>
   <key>CFBundleVersion</key>
-  <string>1</string>
+  <string>2</string>
   <key>NSServices</key>
   <array>
     <dict>
@@ -242,6 +295,31 @@ function buildInfoPlist() {
 `;
 }
 
+function readFinderInboxPaths() {
+  const latest = path.join(inboxDir(), 'latest.txt');
+  try {
+    if (!fs.existsSync(latest)) return [];
+    const content = fs.readFileSync(latest, 'utf8');
+    const paths = content
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    // Consume so the same drop is not re-opened forever
+    try {
+      fs.renameSync(latest, `${latest}.processed-${Date.now()}`);
+    } catch {
+      try {
+        fs.unlinkSync(latest);
+      } catch {
+        // ignore
+      }
+    }
+    return paths;
+  } catch {
+    return [];
+  }
+}
+
 async function installFinderService(userData) {
   if (process.platform !== 'darwin') {
     return {
@@ -251,22 +329,27 @@ async function installFinderService(userData) {
   }
 
   const target = await resolveAppTarget();
-  await fsp.mkdir(userData, { recursive: true });
+  await fsp.mkdir(path.join(supportRoot(), 'bin'), { recursive: true });
+  await fsp.mkdir(inboxDir(), { recursive: true });
+  await fsp.mkdir(userData || supportRoot(), { recursive: true });
+
+  const helper = helperScriptPath();
+  await fsp.writeFile(helper, buildHelperScript(target), { encoding: 'utf8', mode: 0o755 });
+  await fsp.chmod(helper, 0o755);
+
   await fsp.writeFile(
     launcherConfigPath(userData),
-    JSON.stringify({ target, installedAt: new Date().toISOString() }, null, 2),
+    JSON.stringify({ target, helper, installedAt: new Date().toISOString() }, null, 2),
     'utf8'
   );
 
-  const command = shellOpenCommand(target, '$PATHS_FILE');
   const dest = workflowPath();
   const contents = path.join(dest, 'Contents');
   await fsp.rm(dest, { recursive: true, force: true });
   await fsp.mkdir(contents, { recursive: true });
   await fsp.writeFile(path.join(contents, 'Info.plist'), buildInfoPlist(), 'utf8');
-  await fsp.writeFile(path.join(contents, 'document.wflow'), buildDocumentWflow(command), 'utf8');
+  await fsp.writeFile(path.join(contents, 'document.wflow'), buildDocumentWflow(helper), 'utf8');
 
-  // Refresh Services menu (best-effort)
   try {
     await execFileAsync('/System/Library/CoreServices/pbs', ['-flush']);
   } catch {
@@ -280,9 +363,10 @@ async function installFinderService(userData) {
   return {
     ok: true,
     path: dest,
+    helper,
     target,
     message:
-      'Acción instalada. En Finder: clic derecho → Acciones rápidas → Ordenar con Ordena. Si no aparece, cierra sesión o reinicia el Mac una vez.',
+      'Acción reinstalada. Prueba otra vez desde Finder (clic derecho → Acciones rápidas → Ordenar con Ordena). Si la app está cerrada, debería abrirse sola.',
   };
 }
 
@@ -291,12 +375,13 @@ async function uninstallFinderService() {
     return { ok: false, message: 'Solo macOS.' };
   }
   await fsp.rm(workflowPath(), { recursive: true, force: true });
+  await fsp.rm(helperScriptPath(), { force: true });
   return { ok: true, message: 'Acción de Finder eliminada.' };
 }
 
 function isFinderServiceInstalled() {
   try {
-    return fs.existsSync(workflowPath());
+    return fs.existsSync(workflowPath()) && fs.existsSync(helperScriptPath());
   } catch {
     return false;
   }
@@ -308,4 +393,7 @@ module.exports = {
   isFinderServiceInstalled,
   workflowPath,
   resolveAppTarget,
+  readFinderInboxPaths,
+  inboxDir,
+  helperScriptPath,
 };

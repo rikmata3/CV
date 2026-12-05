@@ -1,6 +1,6 @@
 {
   "name": "ordena",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "App de Mac para nombrar y organizar archivos según su contenido",
   "main": "electron/main.js",
   "author": "Ricardo Mata",

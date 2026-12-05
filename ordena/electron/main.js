@@ -13,6 +13,7 @@ const {
   installFinderService,
   uninstallFinderService,
   isFinderServiceInstalled,
+  readFinderInboxPaths,
 } = require('./finder-service');
 
 const SETTINGS_FILE = () => path.join(app.getPath('userData'), 'settings.json');
@@ -60,18 +61,30 @@ function sanitizeSettings(settings) {
 
 function parseArgvPaths(argv = process.argv) {
   const paths = [];
+  const wantsInbox = argv.includes('--from-finder-inbox') || argv.includes('--from-finder');
+
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
+    if (arg === '--from-finder-inbox') {
+      paths.push(...readFinderInboxPaths());
+      continue;
+    }
     if (arg === '--from-finder' || arg === '--paths') {
       const next = argv[i + 1];
-      if (!next) continue;
+      if (!next || next.startsWith('-')) {
+        paths.push(...readFinderInboxPaths());
+        continue;
+      }
       i += 1;
-      // Either a file containing paths (one per line) or inline path
       try {
         if (fs.existsSync(next) && fs.statSync(next).isFile()) {
           const content = fs.readFileSync(next, 'utf8');
-          // Heuristic: if file looks like a path list from Finder helper
-          if (next.includes('ordena-finder') || content.includes('\n') || !kindLooksLikeSupported(next)) {
+          if (
+            next.includes('finder-inbox')
+            || next.includes('ordena-finder')
+            || content.includes('\n')
+            || !kindLooksLikeSupported(next)
+          ) {
             paths.push(
               ...content
                 .split(/\r?\n/)
@@ -85,10 +98,14 @@ function parseArgvPaths(argv = process.argv) {
         // fall through
       }
       paths.push(next);
+      // Collect trailing absolute paths after --from-finder
+      while (i + 1 < argv.length && !argv[i + 1].startsWith('-')) {
+        i += 1;
+        if (fs.existsSync(argv[i])) paths.push(path.resolve(argv[i]));
+      }
       continue;
     }
     if (arg.startsWith('-')) continue;
-    // Skip electron/node binary and app entry
     if (arg === process.execPath) continue;
     if (arg.endsWith('electron') || arg.endsWith('electron.exe')) continue;
     if (arg.endsWith('main.js') || arg.endsWith(`${path.sep}.`) || arg.endsWith(`${path.sep}ordena`)) continue;
@@ -96,6 +113,12 @@ function parseArgvPaths(argv = process.argv) {
       if (fs.existsSync(arg)) paths.push(path.resolve(arg));
     }
   }
+
+  // Fallback: if Finder launched us but args were stripped, still try inbox
+  if (wantsInbox && paths.length === 0) {
+    paths.push(...readFinderInboxPaths());
+  }
+
   return paths;
 }
 
