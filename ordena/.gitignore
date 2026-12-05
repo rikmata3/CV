@@ -6,3 +6,6 @@ out/
 .env
 .env.*
 coverage/
+*.traineddata
+eng.traineddata
+spa.traineddata
