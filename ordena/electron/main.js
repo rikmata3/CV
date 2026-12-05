@@ -14,6 +14,7 @@ const {
   uninstallFinderService,
   isFinderServiceInstalled,
   readFinderInboxPaths,
+  diagnoseFinder,
 } = require('./finder-service');
 
 const SETTINGS_FILE = () => path.join(app.getPath('userData'), 'settings.json');
@@ -189,6 +190,13 @@ if (!gotLock) {
     mainWindow = createWindow();
     queueOpenPaths(parseArgvPaths(process.argv));
 
+    // Finder may only write the inbox and activate the app without argv.
+    // Poll briefly so those drops are still picked up.
+    setInterval(() => {
+      const incoming = readFinderInboxPaths();
+      if (incoming.length) queueOpenPaths(incoming);
+    }, 1500);
+
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
         mainWindow = createWindow();
@@ -299,6 +307,7 @@ ipcMain.handle('fs:exists', async (_event, targetPath) => {
 ipcMain.handle('finder:status', async () => ({
   platform: process.platform,
   installed: isFinderServiceInstalled(),
+  ...(await diagnoseFinder()),
 }));
 
 ipcMain.handle('finder:install', async () => {
@@ -306,3 +315,5 @@ ipcMain.handle('finder:install', async () => {
 });
 
 ipcMain.handle('finder:uninstall', async () => uninstallFinderService());
+
+ipcMain.handle('finder:diagnose', async () => diagnoseFinder());

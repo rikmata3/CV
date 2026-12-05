@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('ordena', {
   finderStatus: () => ipcRenderer.invoke('finder:status'),
   installFinder: () => ipcRenderer.invoke('finder:install'),
   uninstallFinder: () => ipcRenderer.invoke('finder:uninstall'),
+  diagnoseFinder: () => ipcRenderer.invoke('finder:diagnose'),
   onOpenPaths: (handler) => {
     const listener = (_event, paths) => handler(paths);
     ipcRenderer.on('open:paths', listener);
