@@ -5,9 +5,15 @@ const fsp = require('fs/promises');
 const { analyzeFile } = require('./analyze');
 const {
   listSupportedFiles,
+  resolveIncomingPaths,
   applySuggestion,
   ensureUniquePath,
 } = require('./files');
+const {
+  installFinderService,
+  uninstallFinderService,
+  isFinderServiceInstalled,
+} = require('./finder-service');
 
 const SETTINGS_FILE = () => path.join(app.getPath('userData'), 'settings.json');
 
@@ -18,7 +24,13 @@ const DEFAULT_SETTINGS = {
   moveEnabled: true,
   suggestFolders: true,
   namingStyle: 'descriptive',
+  ocrEnabled: true,
+  ocrLang: 'spa+eng',
+  ocrMaxPages: 2,
 };
+
+let mainWindow = null;
+let pendingOpenPaths = [];
 
 function loadSettings() {
   try {
@@ -41,7 +53,72 @@ function sanitizeSettings(settings) {
     ...settings,
     apiKey: settings.apiKey ? '••••••••' + settings.apiKey.slice(-4) : '',
     hasApiKey: Boolean(settings.apiKey && settings.apiKey.trim()),
+    finderServiceInstalled: isFinderServiceInstalled(),
+    platform: process.platform,
   };
+}
+
+function parseArgvPaths(argv = process.argv) {
+  const paths = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--from-finder' || arg === '--paths') {
+      const next = argv[i + 1];
+      if (!next) continue;
+      i += 1;
+      // Either a file containing paths (one per line) or inline path
+      try {
+        if (fs.existsSync(next) && fs.statSync(next).isFile()) {
+          const content = fs.readFileSync(next, 'utf8');
+          // Heuristic: if file looks like a path list from Finder helper
+          if (next.includes('ordena-finder') || content.includes('\n') || !kindLooksLikeSupported(next)) {
+            paths.push(
+              ...content
+                .split(/\r?\n/)
+                .map((l) => l.trim())
+                .filter(Boolean)
+            );
+            continue;
+          }
+        }
+      } catch {
+        // fall through
+      }
+      paths.push(next);
+      continue;
+    }
+    if (arg.startsWith('-')) continue;
+    // Skip electron/node binary and app entry
+    if (arg === process.execPath) continue;
+    if (arg.endsWith('electron') || arg.endsWith('electron.exe')) continue;
+    if (arg.endsWith('main.js') || arg.endsWith(`${path.sep}.`) || arg.endsWith(`${path.sep}ordena`)) continue;
+    if (path.isAbsolute(arg) || arg.startsWith('.')) {
+      if (fs.existsSync(arg)) paths.push(path.resolve(arg));
+    }
+  }
+  return paths;
+}
+
+function kindLooksLikeSupported(filePath) {
+  const ext = path.extname(filePath).toLowerCase();
+  return ['.pdf', '.txt', '.md', '.png', '.jpg', '.jpeg', '.docx', '.csv', '.json'].includes(ext);
+}
+
+function queueOpenPaths(paths) {
+  const cleaned = (paths || []).filter(Boolean);
+  if (!cleaned.length) return;
+  pendingOpenPaths = [...new Set([...pendingOpenPaths, ...cleaned])];
+  flushOpenPaths();
+}
+
+function flushOpenPaths() {
+  if (!mainWindow || mainWindow.isDestroyed() || !pendingOpenPaths.length) return;
+  const paths = pendingOpenPaths;
+  pendingOpenPaths = [];
+  mainWindow.webContents.send('open:paths', paths);
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
 }
 
 function createWindow() {
@@ -63,15 +140,41 @@ function createWindow() {
   });
 
   win.loadFile(path.join(__dirname, '..', 'src', 'index.html'));
+  win.webContents.on('did-finish-load', () => flushOpenPaths());
   return win;
 }
 
-app.whenReady().then(() => {
-  createWindow();
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+} else {
+  app.on('second-instance', (_event, argv) => {
+    queueOpenPaths(parseArgvPaths(argv));
+    if (mainWindow) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.focus();
+    }
   });
-});
+
+  // macOS Finder "Open With" / drag onto dock icon
+  app.on('open-file', (event, filePath) => {
+    event.preventDefault();
+    queueOpenPaths([filePath]);
+  });
+
+  app.whenReady().then(() => {
+    mainWindow = createWindow();
+    queueOpenPaths(parseArgvPaths(process.argv));
+
+    app.on('activate', () => {
+      if (BrowserWindow.getAllWindows().length === 0) {
+        mainWindow = createWindow();
+      } else if (mainWindow) {
+        mainWindow.show();
+      }
+    });
+  });
+}
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
@@ -96,9 +199,25 @@ ipcMain.handle('dialog:pickFolder', async () => {
   return result.filePaths[0];
 });
 
+ipcMain.handle('dialog:pickFiles', async () => {
+  const result = await dialog.showOpenDialog({
+    properties: ['openFile', 'multiSelections'],
+    filters: [
+      { name: 'Soportados', extensions: ['pdf', 'txt', 'md', 'csv', 'json', 'doc', 'docx', 'rtf', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'tif', 'tiff', 'heic'] },
+      { name: 'Todos', extensions: ['*'] },
+    ],
+  });
+  if (result.canceled || !result.filePaths.length) return [];
+  return result.filePaths;
+});
+
 ipcMain.handle('folder:scan', async (_event, folderPath) => {
   if (!folderPath) throw new Error('Carpeta no válida');
   return listSupportedFiles(folderPath);
+});
+
+ipcMain.handle('paths:resolve', async (_event, paths) => {
+  return resolveIncomingPaths(paths || []);
 });
 
 ipcMain.handle('file:analyze', async (_event, filePath) => {
@@ -153,3 +272,14 @@ ipcMain.handle('fs:exists', async (_event, targetPath) => {
     return false;
   }
 });
+
+ipcMain.handle('finder:status', async () => ({
+  platform: process.platform,
+  installed: isFinderServiceInstalled(),
+}));
+
+ipcMain.handle('finder:install', async () => {
+  return installFinderService(app.getPath('userData'));
+});
+
+ipcMain.handle('finder:uninstall', async () => uninstallFinderService());
