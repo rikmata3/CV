@@ -2,10 +2,11 @@ const fs = require('fs');
 const fsp = require('fs/promises');
 const os = require('os');
 const path = require('path');
-const { execFile } = require('child_process');
+const { execFile, exec } = require('child_process');
 const { promisify } = require('util');
 
 const execFileAsync = promisify(execFile);
+const execAsync = promisify(exec);
 
 function servicesDir() {
   return path.join(os.homedir(), 'Library', 'Services');
@@ -23,12 +24,20 @@ function inboxDir() {
   return path.join(supportRoot(), 'finder-inbox');
 }
 
+function latestInboxPath() {
+  return path.join(inboxDir(), 'latest.txt');
+}
+
 function helperScriptPath() {
   return path.join(supportRoot(), 'bin', 'ordena-from-finder.sh');
 }
 
 function launcherConfigPath(userData) {
   return path.join(userData || supportRoot(), 'finder-launcher.json');
+}
+
+function shellQuote(value) {
+  return `'${String(value).replace(/'/g, `'\"'\"'`)}'`;
 }
 
 async function resolveAppTarget() {
@@ -56,18 +65,29 @@ async function resolveAppTarget() {
 
 function buildHelperScript(target) {
   const inbox = inboxDir();
+  const latest = latestInboxPath();
+
   let launchCmd;
   if (target.type === 'app') {
     launchCmd = `open -na ${shellQuote(target.path)} --args --from-finder-inbox`;
   } else {
-    // Dev: launch Electron in background so Automator can exit without killing it
     launchCmd = `nohup ${shellQuote(target.electronPath)} ${shellQuote(target.appPath)} --from-finder-inbox >/dev/null 2>&1 &`;
   }
 
   return `#!/bin/bash
 set -euo pipefail
 INBOX=${shellQuote(inbox)}
+LATEST=${shellQuote(latest)}
 mkdir -p "$INBOX"
+LOG="$INBOX/launch.log"
+log() { printf '%s %s\\n' "$(date '+%Y-%m-%dT%H:%M:%S')" "$*" >> "$LOG"; }
+
+if [ "\${1:-}" = "--launch-only" ]; then
+  log "launch-only"
+  ${launchCmd}
+  exit 0
+fi
+
 DROP="$INBOX/drop-$(date +%s)-$$.txt"
 : > "$DROP"
 
@@ -77,47 +97,78 @@ append_path() {
   printf '%s\\n' "$p" >> "$DROP"
 }
 
-# Automator may pass files as args and/or stdin
 for f in "$@"; do
   append_path "$f"
 done
 
 if [ ! -t 0 ]; then
-  while IFS= read -r line || [ -n "$line" ]; do
+  while IFS= read -r line || [ -n "\${line:-}" ]; do
     append_path "$line"
   done
 fi
 
 if [ ! -s "$DROP" ]; then
+  log "error: no paths received"
   echo "Ordena Finder: no se recibieron rutas" >&2
   exit 1
 fi
 
-# Stable pointer the app always reads
-cp "$DROP" "$INBOX/latest.txt"
-
-# Keep drops around briefly so cold-start can read them
-( sleep 120 && rm -f "$DROP" ) >/dev/null 2>&1 &
+cp "$DROP" "$LATEST"
+log "wrote $(wc -l < "$LATEST") paths"
+( sleep 180 && rm -f "$DROP" ) >/dev/null 2>&1 &
 
 ${launchCmd}
+log "launched"
 exit 0
 `;
 }
 
-function shellQuote(value) {
-  return `'${String(value).replace(/'/g, `'\"'\"'`)}'`;
+function appleScriptSource() {
+  // Escaped for embedding inside Automator plist string value later
+  return `on run {input, parameters}
+  set supportDir to (POSIX path of (path to home folder)) & "Library/Application Support/ordena"
+  set inboxDir to supportDir & "/finder-inbox"
+  set latestFile to inboxDir & "/latest.txt"
+  set helper to supportDir & "/bin/ordena-from-finder.sh"
+  set appPath to "/Applications/Ordena.app"
+  set homeApp to (POSIX path of (path to home folder)) & "Applications/Ordena.app"
+
+  do shell script "mkdir -p " & quoted form of inboxDir
+
+  set pathArgs to ""
+  repeat with theItem in input
+    try
+      set pathArgs to pathArgs & " " & quoted form of (POSIX path of (theItem as alias))
+    end try
+  end repeat
+
+  if pathArgs is "" then error "No hay archivos seleccionados en Finder."
+
+  do shell script "printf '%s\\\\n'" & pathArgs & " > " & quoted form of latestFile
+
+  set hasApp to do shell script "test -d " & quoted form of appPath & " && echo yes || echo no"
+  set hasHomeApp to do shell script "test -d " & quoted form of homeApp & " && echo yes || echo no"
+  set hasHelper to do shell script "test -x " & quoted form of helper & " && echo yes || echo no"
+
+  if hasApp is "yes" then
+    do shell script "open -na " & quoted form of appPath & " --args --from-finder-inbox"
+  else if hasHomeApp is "yes" then
+    do shell script "open -na " & quoted form of homeApp & " --args --from-finder-inbox"
+  else if hasHelper is "yes" then
+    do shell script "nohup " & quoted form of helper & " --launch-only >/dev/null 2>&1 &"
+  else
+    error "No encuentro Ordena.app ni el lanzador. Abre Ordena y pulsa Instalar en Finder."
+  end if
+
+  return input
+end run`;
 }
 
-function buildDocumentWflow(helperPath) {
-  const script = `#!/bin/bash
-set -euo pipefail
-HELPER=${shellQuote(helperPath)}
-if [ ! -x "$HELPER" ]; then
-  echo "No está el lanzador de Ordena. Abre la app y pulsa Instalar en Finder." >&2
-  exit 1
-fi
-exec "$HELPER" "$@"
-`;
+function buildDocumentWflow() {
+  const source = appleScriptSource()
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -146,21 +197,13 @@ exec "$HELPER" "$@"
           </array>
         </dict>
         <key>AMActionVersion</key>
-        <string>2.0.3</string>
+        <string>1.0.2</string>
         <key>AMApplication</key>
         <array>
           <string>Automator</string>
         </array>
         <key>AMParameterProperties</key>
         <dict>
-          <key>COMMAND_STRING</key>
-          <dict/>
-          <key>CheckedForUserDefaultShell</key>
-          <dict/>
-          <key>inputMethod</key>
-          <dict/>
-          <key>shell</key>
-          <dict/>
           <key>source</key>
           <dict/>
         </dict>
@@ -174,29 +217,18 @@ exec "$HELPER" "$@"
           </array>
         </dict>
         <key>ActionBundlePath</key>
-        <string>/System/Library/Automator/Run Shell Script.action</string>
+        <string>/System/Library/Automator/Run AppleScript.action</string>
         <key>ActionName</key>
-        <string>Run Shell Script</string>
+        <string>Run AppleScript</string>
         <key>ActionParameters</key>
         <dict>
-          <key>COMMAND_STRING</key>
-          <string>${script
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;')}</string>
-          <key>CheckedForUserDefaultShell</key>
-          <true/>
-          <key>inputMethod</key>
-          <integer>1</integer>
-          <key>shell</key>
-          <string>/bin/bash</string>
           <key>source</key>
-          <string></string>
+          <string>${source}</string>
         </dict>
         <key>BundleIdentifier</key>
-        <string>com.apple.RunShellScript</string>
+        <string>com.apple.Automator.RunScript</string>
         <key>CFBundleVersion</key>
-        <string>2.0.3</string>
+        <string>1.0.2</string>
         <key>CanShowSelectedItemsWhenRun</key>
         <false/>
         <key>CanShowWhenRun</key>
@@ -206,21 +238,18 @@ exec "$HELPER" "$@"
           <string>AMCategoryUtilities</string>
         </array>
         <key>Class Name</key>
-        <string>Run Shell Script</string>
+        <string>RunScriptAction</string>
         <key>InputUUID</key>
-        <string>7A2F1C1A-4C9A-4E2B-9E2A-0C8A9F4B1D11</string>
+        <string>A1B2C3D4-E5F6-7890-ABCD-EF1234567890</string>
         <key>Keywords</key>
         <array>
-          <string>Shell</string>
-          <string>Script</string>
-          <string>Command</string>
           <string>Run</string>
-          <string>Unix</string>
+          <string>AppleScript</string>
         </array>
         <key>OutputUUID</key>
-        <string>8B3E2D2B-5D0B-4F3C-AF3B-1D9B0A5C2E22</string>
+        <string>B2C3D4E5-F6A7-8901-BCDE-F12345678901</string>
         <key>UUID</key>
-        <string>9C4F3E3C-6E1C-504D-B04C-2E0C1B6D3F33</string>
+        <string>C3D4E5F6-A7B8-9012-CDEF-123456789012</string>
         <key>UnlocalizedApplications</key>
         <array>
           <string>Automator</string>
@@ -264,9 +293,9 @@ function buildInfoPlist() {
   <key>CFBundleName</key>
   <string>Ordenar con Ordena</string>
   <key>CFBundleShortVersionString</key>
-  <string>1.1</string>
+  <string>1.2</string>
   <key>CFBundleVersion</key>
-  <string>2</string>
+  <string>3</string>
   <key>NSServices</key>
   <array>
     <dict>
@@ -296,7 +325,7 @@ function buildInfoPlist() {
 }
 
 function readFinderInboxPaths() {
-  const latest = path.join(inboxDir(), 'latest.txt');
+  const latest = latestInboxPath();
   try {
     if (!fs.existsSync(latest)) return [];
     const content = fs.readFileSync(latest, 'utf8');
@@ -304,7 +333,6 @@ function readFinderInboxPaths() {
       .split(/\r?\n/)
       .map((l) => l.trim())
       .filter(Boolean);
-    // Consume so the same drop is not re-opened forever
     try {
       fs.renameSync(latest, `${latest}.processed-${Date.now()}`);
     } catch {
@@ -318,6 +346,33 @@ function readFinderInboxPaths() {
   } catch {
     return [];
   }
+}
+
+async function diagnoseFinder() {
+  const target = await resolveAppTarget();
+  const workflow = workflowPath();
+  const helper = helperScriptPath();
+  const latest = latestInboxPath();
+  let latestPreview = null;
+  try {
+    if (fs.existsSync(latest)) latestPreview = fs.readFileSync(latest, 'utf8').slice(0, 500);
+  } catch {
+    latestPreview = null;
+  }
+
+  return {
+    platform: process.platform,
+    workflowExists: fs.existsSync(workflow),
+    workflowPath: workflow,
+    helperExists: fs.existsSync(helper),
+    helperPath: helper,
+    ordenaApp: target.type === 'app' ? target.path : null,
+    target,
+    inboxDir: inboxDir(),
+    latestExists: fs.existsSync(latest),
+    latestPreview,
+    tip: 'En macOS: Ajustes del Sistema → Teclado → Atajos de teclado → Servicios → Archivos y carpetas → activa “Ordenar con Ordena”.',
+  };
 }
 
 async function installFinderService(userData) {
@@ -348,17 +403,24 @@ async function installFinderService(userData) {
   await fsp.rm(dest, { recursive: true, force: true });
   await fsp.mkdir(contents, { recursive: true });
   await fsp.writeFile(path.join(contents, 'Info.plist'), buildInfoPlist(), 'utf8');
-  await fsp.writeFile(path.join(contents, 'document.wflow'), buildDocumentWflow(helper), 'utf8');
+  await fsp.writeFile(path.join(contents, 'document.wflow'), buildDocumentWflow(), 'utf8');
 
+  // Refresh Services database
   try {
     await execFileAsync('/System/Library/CoreServices/pbs', ['-flush']);
   } catch {
-    try {
-      await execFileAsync('killall', ['-KILL', 'pbs']);
-    } catch {
-      // ignore
-    }
+    // ignore
   }
+  try {
+    await execAsync('/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -kill -r -domain local -domain system -domain user');
+  } catch {
+    // ignore
+  }
+
+  const where =
+    target.type === 'app'
+      ? `Usará ${target.path}`
+      : 'Aún no hay Ordena.app en Aplicaciones: usará el modo desarrollo. Empaqueta con npm run dist:mac y muévela a /Applications para mejor resultado.';
 
   return {
     ok: true,
@@ -366,7 +428,7 @@ async function installFinderService(userData) {
     helper,
     target,
     message:
-      'Acción reinstalada. Prueba otra vez desde Finder (clic derecho → Acciones rápidas → Ordenar con Ordena). Si la app está cerrada, debería abrirse sola.',
+      `Acción reinstalada (${where}). Activa el servicio en Ajustes del Sistema → Teclado → Atajos → Servicios → Archivos y carpetas → “Ordenar con Ordena”. Luego prueba clic derecho en Finder.`,
   };
 }
 
@@ -381,7 +443,7 @@ async function uninstallFinderService() {
 
 function isFinderServiceInstalled() {
   try {
-    return fs.existsSync(workflowPath()) && fs.existsSync(helperScriptPath());
+    return fs.existsSync(workflowPath());
   } catch {
     return false;
   }
@@ -394,6 +456,8 @@ module.exports = {
   workflowPath,
   resolveAppTarget,
   readFinderInboxPaths,
+  diagnoseFinder,
   inboxDir,
   helperScriptPath,
+  appleScriptSource,
 };

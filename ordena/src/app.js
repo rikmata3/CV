@@ -407,6 +407,26 @@ async function uninstallFinder() {
   await refreshSettings();
 }
 
+async function diagnoseFinder() {
+  const box = document.getElementById('finder-diagnose');
+  const info = await window.ordena.diagnoseFinder();
+  box.hidden = false;
+  box.textContent = [
+    `Workflow: ${info.workflowExists ? 'sí' : 'NO'}`,
+    `Helper: ${info.helperExists ? 'sí' : 'NO'}`,
+    `Ordena.app: ${info.ordenaApp || 'no encontrada (usa modo dev)'}`,
+    `Inbox: ${info.inboxDir}`,
+    `Latest: ${info.latestExists ? 'sí' : 'no'}`,
+    info.tip || '',
+    info.latestPreview ? `Contenido latest:\n${info.latestPreview}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n');
+  els.finderStatusText.textContent = info.workflowExists
+    ? 'Diagnóstico listo. Si el workflow existe pero Finder no responde, activa el servicio en Atajos del sistema.'
+    : 'No hay workflow. Pulsa Instalar en Finder.';
+}
+
 document.getElementById('btn-pick-folder').addEventListener('click', openFolder);
 document.getElementById('btn-pick-files').addEventListener('click', () => openFiles());
 document.getElementById('btn-change-folder').addEventListener('click', openFolder);
@@ -419,6 +439,7 @@ document.getElementById('btn-reanalyze').addEventListener('click', reanalyzeCurr
 document.getElementById('btn-apply-one').addEventListener('click', applyOne);
 document.getElementById('btn-save-settings').addEventListener('click', saveSettings);
 document.getElementById('btn-install-finder').addEventListener('click', installFinder);
+document.getElementById('btn-diagnose-finder').addEventListener('click', diagnoseFinder);
 document.getElementById('btn-uninstall-finder').addEventListener('click', uninstallFinder);
 
 els.selectAll.addEventListener('change', () => {
