@@ -1,0 +1,139 @@
+<!DOCTYPE html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' file: data:; script-src 'self'"
+    />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Ordena</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=Sora:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <header class="titlebar" aria-hidden="true"></header>
+
+      <main class="stage" id="stage-welcome">
+        <div class="atmosphere" aria-hidden="true"></div>
+        <section class="hero">
+          <p class="brand">Ordena</p>
+          <h1>Nombra y organiza archivos según lo que contienen</h1>
+          <p class="lede">
+            Elige una carpeta. Revisas cada sugerencia. Confirmas. Listo.
+          </p>
+          <div class="cta-row">
+            <button class="btn primary" id="btn-pick-folder" type="button">
+              Abrir carpeta
+            </button>
+            <button class="btn ghost" id="btn-open-settings" type="button">
+              Ajustes
+            </button>
+          </div>
+          <p class="hint" id="mode-hint">
+            Modo demo activo: funciona sin API. Añade una clave OpenAI para mejores nombres e imágenes.
+          </p>
+        </section>
+      </main>
+
+      <main class="workspace hidden" id="stage-workspace">
+        <aside class="rail">
+          <div class="rail-brand">Ordena</div>
+          <button class="btn soft" id="btn-change-folder" type="button">Cambiar carpeta</button>
+          <p class="folder-path" id="folder-path"></p>
+          <div class="stats" id="stats"></div>
+          <div class="rail-actions">
+            <button class="btn primary" id="btn-analyze-all" type="button">Analizar todo</button>
+            <button class="btn soft" id="btn-apply-selected" type="button" disabled>
+              Aplicar seleccionados
+            </button>
+            <button class="btn ghost" id="btn-settings-2" type="button">Ajustes</button>
+          </div>
+        </aside>
+
+        <section class="queue-panel">
+          <div class="panel-head">
+            <h2>Cola</h2>
+            <label class="check">
+              <input type="checkbox" id="select-all" />
+              Seleccionar todo
+            </label>
+          </div>
+          <ul class="file-list" id="file-list"></ul>
+        </section>
+
+        <section class="detail-panel" id="detail-panel">
+          <div class="empty-detail" id="empty-detail">
+            <h2>Vista previa</h2>
+            <p>Selecciona un archivo para ver la sugerencia de nombre y carpeta.</p>
+          </div>
+          <div class="detail hidden" id="detail">
+            <p class="eyebrow" id="detail-kind"></p>
+            <h2 id="detail-current"></h2>
+            <p class="summary" id="detail-summary"></p>
+            <label class="field">
+              <span>Nombre sugerido</span>
+              <input id="input-name" type="text" />
+            </label>
+            <label class="field">
+              <span>Carpeta destino</span>
+              <input id="input-folder" type="text" />
+            </label>
+            <label class="check tight">
+              <input type="checkbox" id="input-move" checked />
+              Mover a esa carpeta
+            </label>
+            <div class="meta-row">
+              <span id="detail-mode"></span>
+              <span id="detail-lang"></span>
+              <span id="detail-confidence"></span>
+            </div>
+            <pre class="preview-text" id="detail-preview"></pre>
+            <div class="cta-row">
+              <button class="btn soft" id="btn-reanalyze" type="button">Reanalizar</button>
+              <button class="btn primary" id="btn-apply-one" type="button">Aplicar este</button>
+            </div>
+            <p class="status-line" id="detail-status"></p>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <dialog class="sheet" id="settings-dialog">
+      <form method="dialog" id="settings-form">
+        <h2>Ajustes</h2>
+        <p class="lede small">
+          La clave se guarda solo en este equipo (carpeta de datos de la app). Sin clave, Ordena usa modo demo heurístico.
+        </p>
+        <label class="field">
+          <span>API key (OpenAI compatible)</span>
+          <input id="setting-api-key" type="password" autocomplete="off" placeholder="sk-..." />
+        </label>
+        <label class="field">
+          <span>Base URL</span>
+          <input id="setting-base-url" type="text" value="https://api.openai.com/v1" />
+        </label>
+        <label class="field">
+          <span>Modelo</span>
+          <input id="setting-model" type="text" value="gpt-4o-mini" />
+        </label>
+        <label class="check tight">
+          <input type="checkbox" id="setting-move" checked />
+          Sugerir y permitir mover a carpetas
+        </label>
+        <div class="cta-row">
+          <button class="btn ghost" value="cancel" type="submit">Cerrar</button>
+          <button class="btn primary" id="btn-save-settings" type="button">Guardar</button>
+        </div>
+      </form>
+    </dialog>
+
+    <script src="./app.js"></script>
+  </body>
+</html>
