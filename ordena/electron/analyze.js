@@ -3,37 +3,73 @@ const fsp = require('fs/promises');
 const mammoth = require('mammoth');
 const { PDFParse } = require('pdf-parse');
 const { sanitizeFileName, sanitizeFolderName } = require('./files');
+const { needsOcr, ocrPdf, ocrImageBuffer } = require('./ocr');
 
 const MAX_TEXT_CHARS = 6000;
 
-async function extractDocumentText(filePath, ext) {
+async function extractPdfTextLayer(filePath) {
+  const data = await fsp.readFile(filePath);
+  const parser = new PDFParse({ data });
+  try {
+    const result = await parser.getText();
+    return (result.text || '').trim();
+  } finally {
+    await parser.destroy().catch(() => {});
+  }
+}
+
+async function extractDocumentText(filePath, ext, settings = {}) {
   if (ext === '.pdf') {
-    const data = await fsp.readFile(filePath);
-    const parser = new PDFParse({ data });
+    let text = '';
+    let usedOcr = false;
+    let previewImageBase64 = null;
+    let mime = null;
     try {
-      const result = await parser.getText();
-      return (result.text || '').trim();
-    } finally {
-      await parser.destroy().catch(() => {});
+      text = await extractPdfTextLayer(filePath);
+    } catch (error) {
+      console.warn('pdf text layer failed', error.message);
+      text = '';
     }
+
+    const ocrEnabled = settings.ocrEnabled !== false;
+    if (ocrEnabled && needsOcr(text)) {
+      try {
+        const ocr = await ocrPdf(filePath, {
+          maxPages: settings.ocrMaxPages || 2,
+          lang: settings.ocrLang || 'spa+eng',
+        });
+        if (ocr.text) {
+          text = ocr.text;
+          usedOcr = true;
+        }
+        previewImageBase64 = ocr.previewImageBase64;
+        mime = ocr.mime;
+      } catch (error) {
+        console.warn('pdf ocr failed', error.message);
+      }
+    }
+
+    return { text, usedOcr, previewImageBase64, mime };
   }
 
   if (ext === '.docx') {
     const result = await mammoth.extractRawText({ path: filePath });
-    return (result.value || '').trim();
+    return { text: (result.value || '').trim(), usedOcr: false };
   }
 
   if (['.txt', '.md', '.csv', '.json', '.rtf'].includes(ext)) {
     const raw = await fsp.readFile(filePath, 'utf8');
-    return raw.trim();
+    return { text: raw.trim(), usedOcr: false };
   }
 
-  // .doc and unknown text-ish: best-effort utf8
   try {
     const raw = await fsp.readFile(filePath, 'utf8');
-    return raw.replace(/\u0000/g, '').trim().slice(0, MAX_TEXT_CHARS);
+    return {
+      text: raw.replace(/\u0000/g, '').trim().slice(0, MAX_TEXT_CHARS),
+      usedOcr: false,
+    };
   } catch {
-    return '';
+    return { text: '', usedOcr: false };
   }
 }
 
@@ -66,7 +102,7 @@ function guessFolderFromKeywords(text, kind) {
   return kind === 'image' ? 'Imágenes' : 'Documentos';
 }
 
-function heuristicName(filePath, text, kind) {
+function heuristicName(filePath, text, kind, extras = {}) {
   const original = path.basename(filePath, path.extname(filePath));
   const lang = detectLanguageHint(text);
   const lines = (text || '')
@@ -106,14 +142,15 @@ function heuristicName(filePath, text, kind) {
     suggestedName: name,
     folderName,
     language: lang,
-    confidence: text && text.length > 40 ? 0.55 : 0.35,
+    confidence: text && text.length > 40 ? (extras.usedOcr ? 0.62 : 0.55) : 0.35,
     summary,
-    mode: 'heuristic',
+    mode: extras.usedOcr ? 'heuristic-ocr' : 'heuristic',
+    usedOcr: Boolean(extras.usedOcr),
     previewText: text.slice(0, 500),
   };
 }
 
-async function callOpenAI({ settings, kind, filePath, text, imageBase64, mime }) {
+async function callOpenAI({ settings, kind, filePath, text, imageBase64, mime, usedOcr }) {
   const system = `Eres un asistente que nombra y organiza archivos.
 Reglas:
 - El idioma del nombre y de la carpeta debe coincidir con el idioma del contenido del archivo (español, inglés u otro).
@@ -126,17 +163,19 @@ Reglas:
   const userParts = [
     {
       type: 'text',
-      text: `Archivo actual: ${path.basename(filePath)}\nTipo: ${kind}\nEstilo: ${settings.namingStyle || 'descriptive'}\n`,
+      text: `Archivo actual: ${path.basename(filePath)}\nTipo: ${kind}\nOCR: ${usedOcr ? 'sí' : 'no'}\nEstilo: ${settings.namingStyle || 'descriptive'}\n`,
     },
   ];
 
-  if (kind === 'document') {
-    userParts[0].text += `\nContenido (recortado):\n${(text || '').slice(0, MAX_TEXT_CHARS) || '(vacío)'}`;
-  } else if (imageBase64) {
-    userParts[0].text += '\nAnaliza la imagen y propón un nombre útil.';
+  if (text) {
+    userParts[0].text += `\nContenido (recortado):\n${text.slice(0, MAX_TEXT_CHARS)}`;
+  }
+
+  if (imageBase64) {
+    userParts[0].text += '\nTambién hay una imagen del documento/archivo; úsala para mejorar el nombre.';
     userParts.push({
       type: 'image_url',
-      image_url: { url: `data:${mime};base64,${imageBase64}` },
+      image_url: { url: `data:${mime || 'image/png'};base64,${imageBase64}` },
     });
   }
 
@@ -171,7 +210,8 @@ Reglas:
     language: parsed.language || detectLanguageHint(text),
     confidence: typeof parsed.confidence === 'number' ? parsed.confidence : 0.8,
     summary: String(parsed.summary || '').slice(0, 280),
-    mode: 'ai',
+    mode: usedOcr ? 'ai-ocr' : 'ai',
+    usedOcr: Boolean(usedOcr),
     previewText: (text || '').slice(0, 500),
   };
 }
@@ -187,51 +227,71 @@ function mimeForExt(ext) {
   return map[ext] || 'image/jpeg';
 }
 
-async function analyzeFile(filePath, settings) {
+async function analyzeFile(filePath, settings = {}) {
   const ext = path.extname(filePath).toLowerCase();
   const kind = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.heic', '.tif', '.tiff'].includes(ext)
     ? 'image'
     : 'document';
 
   let text = '';
+  let usedOcr = false;
   let imageBase64 = null;
   let mime = null;
 
   if (kind === 'document') {
     try {
-      text = await extractDocumentText(filePath, ext);
+      const extracted = await extractDocumentText(filePath, ext, settings);
+      text = extracted.text || '';
+      usedOcr = Boolean(extracted.usedOcr);
+      if (extracted.previewImageBase64) {
+        imageBase64 = extracted.previewImageBase64;
+        mime = extracted.mime || 'image/png';
+      }
     } catch (error) {
       text = '';
       console.warn('extract failed', filePath, error.message);
     }
   } else {
     const buf = await fsp.readFile(filePath);
-    // Keep payloads reasonable for vision
     if (buf.length <= 4_500_000) {
       imageBase64 = buf.toString('base64');
       mime = mimeForExt(ext);
     }
-    text = path.basename(filePath);
+    if (settings.ocrEnabled !== false && ['.png', '.jpg', '.jpeg', '.webp', '.tif', '.tiff'].includes(ext)) {
+      try {
+        const ocrText = await ocrImageBuffer(buf, { lang: settings.ocrLang || 'spa+eng' });
+        if (ocrText) {
+          text = ocrText;
+          usedOcr = true;
+        }
+      } catch (error) {
+        console.warn('image ocr failed', error.message);
+        text = path.basename(filePath);
+      }
+    } else {
+      text = path.basename(filePath);
+    }
   }
 
   if (settings.apiKey && settings.apiKey.trim()) {
     try {
-      return await callOpenAI({ settings, kind, filePath, text, imageBase64, mime });
+      return await callOpenAI({ settings, kind, filePath, text, imageBase64, mime, usedOcr });
     } catch (error) {
-      const fallback = heuristicName(filePath, text, kind);
+      const fallback = heuristicName(filePath, text, kind, { usedOcr });
       return {
         ...fallback,
-        mode: 'heuristic-fallback',
+        mode: usedOcr ? 'heuristic-ocr-fallback' : 'heuristic-fallback',
         warning: error.message,
       };
     }
   }
 
-  return heuristicName(filePath, text, kind);
+  return heuristicName(filePath, text, kind, { usedOcr });
 }
 
 module.exports = {
   analyzeFile,
   extractDocumentText,
   heuristicName,
+  needsOcr,
 };

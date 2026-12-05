@@ -26,18 +26,21 @@
           <p class="brand">Ordena</p>
           <h1>Nombra y organiza archivos según lo que contienen</h1>
           <p class="lede">
-            Elige una carpeta. Revisas cada sugerencia. Confirmas. Listo.
+            Desde Finder o aquí: revisas cada sugerencia, confirmas y listo.
           </p>
           <div class="cta-row">
             <button class="btn primary" id="btn-pick-folder" type="button">
               Abrir carpeta
+            </button>
+            <button class="btn soft" id="btn-pick-files" type="button">
+              Elegir archivos
             </button>
             <button class="btn ghost" id="btn-open-settings" type="button">
               Ajustes
             </button>
           </div>
           <p class="hint" id="mode-hint">
-            Modo demo activo: funciona sin API. Añade una clave OpenAI para mejores nombres e imágenes.
+            Modo demo activo: OCR local + heurísticas. Añade una clave OpenAI para mejores nombres.
           </p>
         </section>
       </main>
@@ -46,6 +49,7 @@
         <aside class="rail">
           <div class="rail-brand">Ordena</div>
           <button class="btn soft" id="btn-change-folder" type="button">Cambiar carpeta</button>
+          <button class="btn soft" id="btn-add-files" type="button">Añadir archivos</button>
           <p class="folder-path" id="folder-path"></p>
           <div class="stats" id="stats"></div>
           <div class="rail-actions">
@@ -127,6 +131,20 @@
           <input type="checkbox" id="setting-move" checked />
           Sugerir y permitir mover a carpetas
         </label>
+        <label class="check tight">
+          <input type="checkbox" id="setting-ocr" checked />
+          OCR en PDFs escaneados e imágenes
+        </label>
+        <div class="finder-box" id="finder-box">
+          <p class="eyebrow">Finder</p>
+          <p class="lede small" id="finder-status-text">
+            Instala la acción rápida para clic derecho en Finder.
+          </p>
+          <div class="cta-row">
+            <button class="btn soft" id="btn-install-finder" type="button">Instalar en Finder</button>
+            <button class="btn ghost" id="btn-uninstall-finder" type="button">Quitar</button>
+          </div>
+        </div>
         <div class="cta-row">
           <button class="btn ghost" value="cancel" type="submit">Cerrar</button>
           <button class="btn primary" id="btn-save-settings" type="button">Guardar</button>

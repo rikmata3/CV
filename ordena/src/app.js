@@ -34,6 +34,9 @@ const els = {
   settingBaseUrl: document.getElementById('setting-base-url'),
   settingModel: document.getElementById('setting-model'),
   settingMove: document.getElementById('setting-move'),
+  settingOcr: document.getElementById('setting-ocr'),
+  finderStatusText: document.getElementById('finder-status-text'),
+  finderBox: document.getElementById('finder-box'),
 };
 
 function formatBytes(n) {
@@ -44,18 +47,39 @@ function formatBytes(n) {
 
 function updateModeHint() {
   if (!state.settings) return;
-  els.modeHint.textContent = state.settings.hasApiKey
-    ? 'IA activa: los nombres usarán el modelo configurado. El idioma sigue el contenido del archivo.'
-    : 'Modo demo activo: funciona sin API. Añade una clave OpenAI para mejores nombres e imágenes.';
+  const ocr = state.settings.ocrEnabled !== false ? 'OCR local activo.' : 'OCR desactivado.';
+  if (state.settings.hasApiKey) {
+    els.modeHint.textContent = `IA activa. ${ocr} El idioma del nombre sigue el contenido.`;
+  } else {
+    els.modeHint.textContent = `Modo demo: ${ocr} Añade una clave OpenAI para mejores nombres.`;
+  }
+}
+
+function updateFinderStatus() {
+  if (!state.settings) return;
+  if (state.settings.platform && state.settings.platform !== 'darwin') {
+    els.finderStatusText.textContent =
+      'La acción de Finder se instala en macOS. Aquí puedes seguir abriendo carpetas o archivos.';
+    document.getElementById('btn-install-finder').disabled = true;
+    document.getElementById('btn-uninstall-finder').disabled = true;
+    return;
+  }
+  document.getElementById('btn-install-finder').disabled = false;
+  document.getElementById('btn-uninstall-finder').disabled = false;
+  els.finderStatusText.textContent = state.settings.finderServiceInstalled
+    ? 'Acción instalada. En Finder: clic derecho → Acciones rápidas → Ordenar con Ordena.'
+    : 'Instala la acción rápida para usar Ordena desde el clic derecho de Finder.';
 }
 
 async function refreshSettings() {
   state.settings = await window.ordena.getSettings();
   updateModeHint();
+  updateFinderStatus();
   els.settingApiKey.value = state.settings.apiKey || '';
   els.settingBaseUrl.value = state.settings.apiBaseUrl || 'https://api.openai.com/v1';
   els.settingModel.value = state.settings.model || 'gpt-4o-mini';
   els.settingMove.checked = state.settings.moveEnabled !== false;
+  els.settingOcr.checked = state.settings.ocrEnabled !== false;
   els.inputMove.checked = state.settings.moveEnabled !== false;
 }
 
@@ -64,13 +88,36 @@ function showWorkspace() {
   els.workspace.classList.remove('hidden');
 }
 
+function loadResolved({ folder, files }, { merge = false } = {}) {
+  if (folder) state.folder = folder;
+  const incoming = files.map((f) => ({ ...f, checked: true, applied: false, appliedPath: null }));
+
+  if (merge && state.files.length) {
+    const map = new Map(state.files.map((f) => [f.path, f]));
+    for (const file of incoming) {
+      if (!map.has(file.path)) map.set(file.path, file);
+    }
+    state.files = [...map.values()];
+  } else {
+    state.files = incoming;
+    state.analyses.clear();
+  }
+
+  state.selectedId = state.files[0]?.id || null;
+  els.folderPath.textContent = state.folder || 'Selección desde Finder / archivos';
+  showWorkspace();
+  renderList();
+  if (state.selectedId) selectFile(state.selectedId);
+}
+
 function renderStats() {
   const total = state.files.length;
   const ready = state.files.filter((f) => state.analyses.has(f.id)).length;
   const applied = state.files.filter((f) => f.applied).length;
+  const ocrCount = [...state.analyses.values()].filter((a) => a.usedOcr).length;
   els.stats.innerHTML = `
     <div>${total} archivos soportados</div>
-    <div>${ready} analizados</div>
+    <div>${ready} analizados${ocrCount ? ` · ${ocrCount} con OCR` : ''}</div>
     <div>${applied} aplicados</div>
   `;
   const selected = state.files.filter((f) => f.checked && state.analyses.has(f.id) && !f.applied);
@@ -111,7 +158,9 @@ function renderList() {
     } else if (analysis) {
       const badge = document.createElement('div');
       badge.className = analysis.warning ? 'badge warn' : 'badge';
-      badge.textContent = analysis.suggestedName;
+      badge.textContent = analysis.usedOcr
+        ? `OCR · ${analysis.suggestedName}`
+        : analysis.suggestedName;
       body.append(badge);
     }
 
@@ -120,6 +169,22 @@ function renderList() {
     els.fileList.append(li);
   }
   renderStats();
+}
+
+function modeLabel(analysis) {
+  switch (analysis.mode) {
+    case 'ai':
+      return 'Modo IA';
+    case 'ai-ocr':
+      return 'IA + OCR';
+    case 'heuristic-ocr':
+      return 'Demo + OCR';
+    case 'heuristic-fallback':
+    case 'heuristic-ocr-fallback':
+      return 'Fallback heurístico';
+    default:
+      return 'Modo demo';
+  }
 }
 
 function selectFile(id) {
@@ -145,12 +210,7 @@ function selectFile(id) {
   els.inputName.value = analysis.suggestedName || '';
   els.inputFolder.value = analysis.folderName || '';
   els.inputMove.checked = state.settings?.moveEnabled !== false;
-  els.detailMode.textContent =
-    analysis.mode === 'ai'
-      ? 'Modo IA'
-      : analysis.mode === 'heuristic-fallback'
-        ? 'Fallback heurístico'
-        : 'Modo demo';
+  els.detailMode.textContent = modeLabel(analysis);
   els.detailLang.textContent = `Idioma: ${analysis.language || 'auto'}`;
   els.detailConfidence.textContent = `Confianza: ${Math.round((analysis.confidence || 0) * 100)}%`;
   els.detailPreview.textContent = analysis.previewText || analysis.warning || 'Sin vista previa de texto.';
@@ -160,15 +220,26 @@ function selectFile(id) {
 async function openFolder() {
   const folder = await window.ordena.pickFolder();
   if (!folder) return;
-  state.folder = folder;
   const files = await window.ordena.scanFolder(folder);
-  state.files = files.map((f) => ({ ...f, checked: true, applied: false, appliedPath: null }));
-  state.analyses.clear();
-  state.selectedId = state.files[0]?.id || null;
-  els.folderPath.textContent = folder;
-  showWorkspace();
-  renderList();
-  if (state.selectedId) selectFile(state.selectedId);
+  loadResolved({ folder, files });
+}
+
+async function openFiles({ merge = false } = {}) {
+  const paths = await window.ordena.pickFiles();
+  if (!paths?.length) return;
+  const resolved = await window.ordena.resolvePaths(paths);
+  loadResolved(resolved, { merge });
+}
+
+async function openIncomingPaths(paths) {
+  if (!paths?.length) return;
+  const resolved = await window.ordena.resolvePaths(paths);
+  if (!resolved.files.length) {
+    els.modeHint.textContent = 'Finder no envió archivos soportados.';
+    return;
+  }
+  loadResolved(resolved);
+  await analyzeAll();
 }
 
 async function analyzeAll() {
@@ -304,6 +375,7 @@ async function applySelected() {
 }
 
 function openSettings() {
+  updateFinderStatus();
   els.settingsDialog.showModal();
 }
 
@@ -312,17 +384,33 @@ async function saveSettings() {
     apiBaseUrl: els.settingBaseUrl.value.trim(),
     model: els.settingModel.value.trim(),
     moveEnabled: els.settingMove.checked,
+    ocrEnabled: els.settingOcr.checked,
   };
   const key = els.settingApiKey.value.trim();
   if (key && !key.includes('••••')) patch.apiKey = key;
   state.settings = await window.ordena.saveSettings(patch);
   updateModeHint();
+  updateFinderStatus();
   els.inputMove.checked = state.settings.moveEnabled !== false;
   els.settingsDialog.close();
 }
 
+async function installFinder() {
+  const result = await window.ordena.installFinder();
+  els.finderStatusText.textContent = result.message || (result.ok ? 'Instalado.' : 'No se pudo instalar.');
+  await refreshSettings();
+}
+
+async function uninstallFinder() {
+  const result = await window.ordena.uninstallFinder();
+  els.finderStatusText.textContent = result.message || 'Eliminado.';
+  await refreshSettings();
+}
+
 document.getElementById('btn-pick-folder').addEventListener('click', openFolder);
+document.getElementById('btn-pick-files').addEventListener('click', () => openFiles());
 document.getElementById('btn-change-folder').addEventListener('click', openFolder);
+document.getElementById('btn-add-files').addEventListener('click', () => openFiles({ merge: true }));
 document.getElementById('btn-open-settings').addEventListener('click', openSettings);
 document.getElementById('btn-settings-2').addEventListener('click', openSettings);
 document.getElementById('btn-analyze-all').addEventListener('click', analyzeAll);
@@ -330,6 +418,8 @@ document.getElementById('btn-apply-selected').addEventListener('click', applySel
 document.getElementById('btn-reanalyze').addEventListener('click', reanalyzeCurrent);
 document.getElementById('btn-apply-one').addEventListener('click', applyOne);
 document.getElementById('btn-save-settings').addEventListener('click', saveSettings);
+document.getElementById('btn-install-finder').addEventListener('click', installFinder);
+document.getElementById('btn-uninstall-finder').addEventListener('click', uninstallFinder);
 
 els.selectAll.addEventListener('change', () => {
   for (const file of state.files) file.checked = els.selectAll.checked;
@@ -338,6 +428,13 @@ els.selectAll.addEventListener('change', () => {
 
 els.inputName.addEventListener('change', syncEditsIntoAnalysis);
 els.inputFolder.addEventListener('change', syncEditsIntoAnalysis);
+
+window.ordena.onOpenPaths((paths) => {
+  openIncomingPaths(paths).catch((error) => {
+    console.error(error);
+    els.modeHint.textContent = error.message || 'No se pudieron abrir los archivos de Finder.';
+  });
+});
 
 refreshSettings().catch((error) => {
   console.error(error);

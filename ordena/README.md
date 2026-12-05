@@ -4,24 +4,17 @@ App de escritorio para **MacBook** que sugiere nombres de archivo según el cont
 
 ## Qué hace
 
-- Abre una carpeta con documentos (PDF, DOCX, TXT, MD, CSV, JSON…) e imágenes (PNG, JPG, WEBP, GIF…)
-- Analiza el contenido y propone un **nombre** + **carpeta destino**
-- El idioma del nombre sigue el idioma del archivo
+- Abre una carpeta o archivos sueltos (PDF, DOCX, TXT, MD, CSV, JSON, PNG, JPG…)
+- **OCR** en PDFs escaneados e imágenes (Tesseract local, español + inglés)
+- Propone **nombre** + **carpeta destino** en el idioma del contenido
 - Tú revisas y confirmas (uno a uno o en lote)
 - Puede **renombrar** y **mover** a subcarpetas
+- **Finder**: clic derecho → Acciones rápidas → **Ordenar con Ordena**
 
 ## Modos
 
-1. **Demo (sin API)** — heurísticas locales a partir del texto extraído  
-2. **IA** — con una API key OpenAI-compatible (`gpt-4o-mini` por defecto), incluyendo visión para imágenes
-
-La clave se guarda solo en la carpeta de datos de la app en tu Mac.
-
-## Requisitos
-
-- macOS 12+
-- Node.js 20+ (para desarrollo)
-- Opcional: API key de OpenAI u otro endpoint compatible
+1. **Demo** — OCR local + heurísticas (sin API)
+2. **IA** — API OpenAI-compatible; usa texto/OCR y visión cuando hay imagen de página
 
 ## Arrancar en desarrollo
 
@@ -31,6 +24,16 @@ npm install
 npm start
 ```
 
+## Integración con Finder
+
+1. Abre Ordena → **Ajustes** → **Instalar en Finder**
+2. En Finder, selecciona archivos o una carpeta
+3. Clic derecho → **Acciones rápidas** → **Ordenar con Ordena**
+
+También puedes usar **Abrir con → Ordena** tras empaquetar la app, o arrastrar archivos al icono.
+
+Si la acción no aparece de inmediato: cierra sesión de macOS o reinicia una vez (macOS refresca Services con retraso).
+
 ## Empaquetar para Mac
 
 ```bash
@@ -38,21 +41,18 @@ cd ordena
 npm run dist:mac
 ```
 
-El instalador queda en `ordena/dist/`.
+El instalador queda en `ordena/dist/`. Coloca `Ordena.app` en `/Applications` y vuelve a pulsar **Instalar en Finder** para que la acción apunte a la app empaquetada.
 
-> La primera vez, macOS puede pedir permiso para acceder a carpetas. En *Ajustes del Sistema → Privacidad y seguridad* concede acceso a Disco o a Carpetas si lo solicita.
+## Pruebas rápidas
 
-## Flujo recomendado
-
-1. Abre **Ordena**
-2. (Opcional) pega tu API key en **Ajustes**
-3. **Abrir carpeta**
-4. **Analizar todo**
-5. Revisa la vista previa, edita si hace falta
-6. **Aplicar este** o **Aplicar seleccionados**
+```bash
+npm run smoke
+npm run smoke:ocr
+```
 
 ## Notas
 
-- Los PDF escaneados sin capa de texto salen mejor con IA + visión (o con OCR en una versión futura)
-- HEIC/TIFF se listan; el análisis con visión depende del soporte del modelo
-- Este proyecto vive en `ordena/` y es independiente del resto del repositorio
+- OCR descarga modelos de idioma la primera vez (spa/eng)
+- PDFs muy largos: por defecto OCR de las primeras 2 páginas
+- HEIC depende del soporte del sistema/modelo
+- Este proyecto vive en `ordena/`

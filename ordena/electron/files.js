@@ -29,6 +29,23 @@ function kindForExt(ext) {
   return null;
 }
 
+async function fileRecord(fullPath) {
+  const name = path.basename(fullPath);
+  const ext = path.extname(name).toLowerCase();
+  const kind = kindForExt(ext);
+  if (!kind) return null;
+  const stat = await fsp.stat(fullPath);
+  return {
+    id: fullPath,
+    name,
+    path: fullPath,
+    ext,
+    kind,
+    size: stat.size,
+    mtime: stat.mtimeMs,
+  };
+}
+
 async function listSupportedFiles(folderPath) {
   const entries = await fsp.readdir(folderPath, { withFileTypes: true });
   const files = [];
@@ -36,25 +53,51 @@ async function listSupportedFiles(folderPath) {
   for (const entry of entries) {
     if (!entry.isFile()) continue;
     if (entry.name.startsWith('.')) continue;
-    const ext = path.extname(entry.name).toLowerCase();
-    const kind = kindForExt(ext);
-    if (!kind) continue;
-
     const fullPath = path.join(folderPath, entry.name);
-    const stat = await fsp.stat(fullPath);
-    files.push({
-      id: fullPath,
-      name: entry.name,
-      path: fullPath,
-      ext,
-      kind,
-      size: stat.size,
-      mtime: stat.mtimeMs,
-    });
+    const record = await fileRecord(fullPath);
+    if (record) files.push(record);
   }
 
   files.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   return files;
+}
+
+async function resolveIncomingPaths(rawPaths = []) {
+  const unique = [...new Set(rawPaths.filter(Boolean).map((p) => path.resolve(p)))];
+  const files = [];
+  let folder = null;
+
+  for (const target of unique) {
+    let stat;
+    try {
+      stat = await fsp.stat(target);
+    } catch {
+      continue;
+    }
+
+    if (stat.isDirectory()) {
+      if (!folder) folder = target;
+      const listed = await listSupportedFiles(target);
+      files.push(...listed);
+      continue;
+    }
+
+    if (stat.isFile()) {
+      const record = await fileRecord(target);
+      if (record) {
+        files.push(record);
+        if (!folder) folder = path.dirname(target);
+      }
+    }
+  }
+
+  const dedup = new Map();
+  for (const file of files) dedup.set(file.path, file);
+  const list = [...dedup.values()].sort((a, b) =>
+    a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+  );
+
+  return { folder, files: list };
 }
 
 function sanitizeFileName(name) {
@@ -125,6 +168,7 @@ module.exports = {
   IMAGE_EXTS,
   kindForExt,
   listSupportedFiles,
+  resolveIncomingPaths,
   sanitizeFileName,
   sanitizeFolderName,
   ensureUniquePath,
