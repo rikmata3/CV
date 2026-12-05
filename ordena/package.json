@@ -1,0 +1,65 @@
+{
+  "name": "ordena",
+  "version": "1.1.0",
+  "description": "App de Mac para nombrar y organizar archivos según su contenido",
+  "main": "electron/main.js",
+  "author": "Ricardo Mata",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "dev": "electron .",
+    "smoke": "node scripts/smoke-analyze.js",
+    "smoke:ocr": "node scripts/smoke-ocr.js",
+    "pack:mac": "electron-builder --mac --dir",
+    "dist:mac": "electron-builder --mac"
+  },
+  "build": {
+    "appId": "com.ordena.app",
+    "productName": "Ordena",
+    "directories": {
+      "output": "dist"
+    },
+    "mac": {
+      "category": "public.app-category.productivity",
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "hardenedRuntime": true,
+      "extendInfo": {
+        "CFBundleDocumentTypes": [
+          {
+            "CFBundleTypeName": "Documentos y media Ordena",
+            "CFBundleTypeRole": "Viewer",
+            "LSItemContentTypes": [
+              "com.adobe.pdf",
+              "public.plain-text",
+              "public.png",
+              "public.jpeg",
+              "public.tiff",
+              "public.folder"
+            ]
+          }
+        ]
+      }
+    },
+    "files": [
+      "electron/**/*",
+      "src/**/*",
+      "assets/**/*",
+      "macos/**/*",
+      "package.json"
+    ]
+  },
+  "dependencies": {
+    "electron": "^45.6.1",
+    "mammoth": "^1.13.1",
+    "pdf-parse": "^2.4.5",
+    "tesseract.js": "^7.0.0"
+  },
+  "devDependencies": {
+    "concurrently": "^10.1.0",
+    "electron-builder": "^26.18.0",
+    "wait-on": "^9.5.1"
+  }
+}
